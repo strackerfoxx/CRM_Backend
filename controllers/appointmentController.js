@@ -513,12 +513,21 @@ export async function createAppointment(req, res) {
         }
       })
 
+      let serviceCursor = parseHourToMinutes(startTime)
       await tx.appointmentService.createMany({
-        data: resolvedServicesForSlot.map(resolved => ({
-          appointmentId: appointment.id,
-          serviceId: resolved.serviceId,
-          userId: resolved.userId
-        }))
+        data: resolvedServicesForSlot.map(resolved => {
+          const service = dbServices.find(item => item.id === resolved.serviceId)
+          const startTimeMinutes = serviceCursor
+          serviceCursor += service.durationMin + (service.cleaningTimeMin || 0)
+
+          return {
+            appointmentId: appointment.id,
+            serviceId: resolved.serviceId,
+            userId: resolved.userId,
+            startTimeMinutes,
+            endTimeMinutes: serviceCursor
+          }
+        })
       })
 
       return appointment
@@ -960,13 +969,20 @@ export async function updateAppointment(req, res) {
         }
       })
 
-      // crear nuevos appointmentServices
+      // Persist each service's assigned interval for demand analytics.
+      let serviceCursor = startMinutes
       for (const { serviceId, userId } of resolvedServicesForSlot) {
+        const service = serviceMap[serviceId]
+        const serviceStartTimeMinutes = serviceCursor
+        serviceCursor += service.durationMin + (service.cleaningTimeMin || 0)
+
         await tx.appointmentService.create({
           data: {
             appointmentId,
             serviceId,
-            userId: userId || null
+            userId: userId || null,
+            startTimeMinutes: serviceStartTimeMinutes,
+            endTimeMinutes: serviceCursor
           }
         })
       }

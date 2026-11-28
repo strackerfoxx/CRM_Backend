@@ -10,6 +10,8 @@ import {
   getAppointmentsOverTimeData,
   getTopServicesData,
   getEmployeeAnalyticsData,
+  getClientsAnalyticsData,
+  getDemandAnalyticsData,
 } from '../services/analyticsService.js';
 import * as analyticsController from '../controllers/analyticsController.js';
 
@@ -113,18 +115,25 @@ describe('Analytics Unit & Integration Tests', () => {
         appointment: {
           count: async ({ where }) => {
             if (where.date && where.status && where.status.in) return 4;
-            if (where.status === 'COMPLETED') {
-              if (where.date.gte.toISOString().startsWith('2025-01-01')) return 20;
-              return 10;
-            }
-            if (where.status === 'CANCELED') {
-              if (where.date.gte.toISOString().startsWith('2025-01-01')) return 2;
-              return 5;
-            }
-            if (where.date.gte.toISOString().startsWith('2025-01-01')) return 20;
-            return 25;
+            return 0;
           },
-          groupBy: async ({ where }) => {
+          groupBy: async ({ by, where }) => {
+            if (by[0] === 'status') {
+              const isCurrent = where.date.gte.toISOString().startsWith('2025-01-01');
+              return isCurrent
+                ? [
+                  { status: 'COMPLETED', _count: { _all: 20 } },
+                  { status: 'CANCELED', _count: { _all: 2 } },
+                  { status: 'SCHEDULED', _count: { _all: 5 } },
+                  { status: 'CONFIRMED', _count: { _all: 3 } },
+                ]
+                : [
+                  { status: 'COMPLETED', _count: { _all: 10 } },
+                  { status: 'CANCELED', _count: { _all: 5 } },
+                  { status: 'SCHEDULED', _count: { _all: 2 } },
+                  { status: 'CONFIRMED', _count: { _all: 3 } },
+                ];
+            }
             if (where.date?.gte && where.date?.lte) {
               if (where.date.gte.toISOString().startsWith('2025-01-01')) {
                 return [{ businessClientId: 'client-curr-new' }, { businessClientId: 'client-existing' }];
@@ -140,6 +149,9 @@ describe('Analytics Unit & Integration Tests', () => {
             }
             return [];
           },
+          aggregate: async ({ where }) => ({
+            _sum: { amount: where.date.gte.toISOString().startsWith('2025-01-01') ? 1000 : 500 },
+          }),
         },
       };
 
@@ -164,18 +176,31 @@ describe('Analytics Unit & Integration Tests', () => {
         change: 0,
         percentageChange: 0,
       });
-      assert.equal(res.cancellationRate.current, 10);
-      assert.equal(res.cancellationRate.previous, 20);
+      assert.deepEqual(res.returningClients, { current: 1, previous: 0, change: 1, percentageChange: null });
+      assert.equal(res.totalUniqueClients.current, 2);
+      assert.equal(res.totalAppointments.current, 30);
+      assert.equal(res.scheduledAppointments.current, 5);
+      assert.equal(res.confirmedAppointments.current, 3);
+      assert.equal(res.completedAppointmentsCount.current, 20);
+      assert.equal(res.canceledAppointments.current, 2);
+      assert.equal(res.cancellationRate.current, 6.67);
+      assert.equal(res.cancellationRate.previous, 25);
+      assert.equal(res.completedAppointmentValue.current, 1000);
+      assert.equal(res.averageCompletedAppointmentValue.current, 50);
+      assert.equal(res.revenueAvailable, false);
+      assert.equal(res.noShowAvailable, false);
     });
 
     test('ignores clients with canceled appointments only for new client metric', async () => {
       const mockPrisma = {
         appointment: {
           count: async () => 0,
-          groupBy: async ({ where }) => {
+          groupBy: async ({ by, where }) => {
+            if (by[0] === 'status') return [];
             assert.deepEqual(where.status, { not: 'CANCELED' });
             return [];
           },
+          aggregate: async () => ({ _sum: { amount: null } }),
         },
       };
 
@@ -195,14 +220,18 @@ describe('Analytics Unit & Integration Tests', () => {
   describe('Appointments Over Time (getAppointmentsOverTimeData)', () => {
     test('returns continuous date buckets with daily, weekly or monthly intervals', async () => {
       const mockAppointments = [
-        { date: new Date('2025-01-01T10:00:00Z'), status: 'COMPLETED' },
-        { date: new Date('2025-01-01T14:00:00Z'), status: 'SCHEDULED' },
-        { date: new Date('2025-01-02T09:00:00Z'), status: 'CANCELED' },
+        { date: new Date('2025-01-01T10:00:00Z'), status: 'COMPLETED', businessClientId: 'new-client', amount: 500 },
+        { date: new Date('2025-01-01T14:00:00Z'), status: 'SCHEDULED', businessClientId: 'returning-client', amount: 0 },
+        { date: new Date('2025-01-02T09:00:00Z'), status: 'CANCELED', businessClientId: 'canceled-client', amount: 250 },
       ];
 
       const mockPrisma = {
         appointment: {
           findMany: async () => mockAppointments,
+          groupBy: async () => [
+            { businessClientId: 'new-client', _min: { date: new Date('2025-01-01T10:00:00Z') } },
+            { businessClientId: 'returning-client', _min: { date: new Date('2024-12-20T10:00:00Z') } },
+          ],
         },
       };
 
@@ -216,9 +245,24 @@ describe('Analytics Unit & Integration Tests', () => {
       });
 
       assert.equal(res.length, 3);
-      assert.deepEqual(res[0], { date: '2025-01-01', completed: 1, pending: 1, canceled: 0, total: 2 });
-      assert.deepEqual(res[1], { date: '2025-01-02', completed: 0, pending: 0, canceled: 1, total: 1 });
-      assert.deepEqual(res[2], { date: '2025-01-03', completed: 0, pending: 0, canceled: 0, total: 0 });
+      assert.deepEqual(res[0], {
+        date: '2025-01-01',
+        completed: 1,
+        pending: 1,
+        canceled: 0,
+        total: 2,
+        completedAppointments: 1,
+        canceledAppointments: 0,
+        pendingAppointments: 1,
+        completedAppointmentValue: 500,
+        revenue: null,
+        revenueAvailable: false,
+        newClients: 1,
+        returningClients: 1,
+      });
+      assert.equal(res[1].canceledAppointments, 1);
+      assert.equal(res[1].newClients, 0);
+      assert.equal(res[2].total, 0);
     });
 
     test('throws DATE_RANGE_EXCEEDED if date range exceeds 366 days', async () => {
@@ -239,15 +283,20 @@ describe('Analytics Unit & Integration Tests', () => {
   describe('Top Services (getTopServicesData)', () => {
     test('aggregates non-canceled bookings by service and enforces business isolation', async () => {
       const mockAppointmentServices = [
-        { service: { id: 'srv-1', name: 'Haircut', businessId: 'biz-123' } },
-        { service: { id: 'srv-1', name: 'Haircut', businessId: 'biz-123' } },
-        { service: { id: 'srv-2', name: 'Shave', businessId: 'biz-123' } },
-        { service: { id: 'srv-3', name: 'Other Business Service', businessId: 'biz-OTHER' } },
+        { appointment: { status: 'COMPLETED' }, service: { id: 'srv-1', name: 'Haircut', businessId: 'biz-123' } },
+        { appointment: { status: 'COMPLETED' }, service: { id: 'srv-1', name: 'Haircut', businessId: 'biz-123' } },
+        { appointment: { status: 'CANCELED' }, service: { id: 'srv-1', name: 'Haircut', businessId: 'biz-123' } },
+        { appointment: { status: 'SCHEDULED' }, service: { id: 'srv-2', name: 'Shave', businessId: 'biz-123' } },
+        { appointment: { status: 'COMPLETED' }, service: { id: 'srv-3', name: 'Other Business Service', businessId: 'biz-OTHER' } },
       ];
 
       const mockPrisma = {
         appointmentService: {
-          findMany: async () => mockAppointmentServices,
+          findMany: async ({ where }) => (
+            where.appointment.date.gte.toISOString().startsWith('2025-01-01')
+              ? mockAppointmentServices
+              : []
+          ),
         },
       };
 
@@ -261,8 +310,15 @@ describe('Analytics Unit & Integration Tests', () => {
       });
 
       assert.equal(res.length, 2);
-      assert.deepEqual(res[0], { serviceId: 'srv-1', serviceName: 'Haircut', bookings: 2, percentage: 66.67 });
-      assert.deepEqual(res[1], { serviceId: 'srv-2', serviceName: 'Shave', bookings: 1, percentage: 33.33 });
+      assert.equal(res[0].serviceId, 'srv-1');
+      assert.equal(res[0].bookings, 2);
+      assert.equal(res[0].completedBookings, 2);
+      assert.equal(res[0].canceledBookings, 1);
+      assert.equal(res[0].percentage, 66.67);
+      assert.equal(res[0].bookingComparison.percentageChange, null);
+      assert.equal(res[1].serviceId, 'srv-2');
+      assert.equal(res[1].bookings, 1);
+      assert.equal(res[1].percentage, 33.33);
     });
 
     test('rejects decimals, non-integers, negative numbers, and numbers over 50 for limit', async () => {
@@ -277,6 +333,10 @@ describe('Analytics Unit & Integration Tests', () => {
       await assert.rejects(
         async () => getTopServicesData('biz-123', { limit: 100 }),
         (err) => err.code === 'INVALID_LIMIT'
+      );
+      await assert.rejects(
+        async () => getTopServicesData('biz-123', { sortBy: 'revenue' }),
+        (err) => err.code === 'INVALID_SORT'
       );
     });
   });
@@ -440,6 +500,147 @@ describe('Analytics Unit & Integration Tests', () => {
     });
   });
 
+  describe('Client Analytics (getClientsAnalyticsData)', () => {
+    test('segments new, returning, retained and inactive clients from valid business appointments', async () => {
+      const currentRows = [
+        { businessClientId: 'new-client', _count: { _all: 2 }, _min: { date: new Date('2025-01-05T12:00:00Z') }, _max: { date: new Date('2025-01-10T12:00:00Z') } },
+        { businessClientId: 'retained-client', _count: { _all: 1 }, _min: { date: new Date('2025-01-10T12:00:00Z') }, _max: { date: new Date('2025-01-10T12:00:00Z') } },
+        { businessClientId: 'returning-client', _count: { _all: 1 }, _min: { date: new Date('2025-01-12T12:00:00Z') }, _max: { date: new Date('2025-01-12T12:00:00Z') } },
+      ];
+      const previousRows = [
+        { businessClientId: 'retained-client', _count: { _all: 1 }, _min: { date: new Date('2024-12-10T12:00:00Z') }, _max: { date: new Date('2024-12-10T12:00:00Z') } },
+        { businessClientId: 'previous-only', _count: { _all: 2 }, _min: { date: new Date('2024-12-12T12:00:00Z') }, _max: { date: new Date('2024-12-14T12:00:00Z') } },
+      ];
+      const beforePreviousRows = [
+        { businessClientId: 'retained-client', _count: { _all: 1 }, _min: { date: new Date('2024-11-10T12:00:00Z') }, _max: { date: new Date('2024-11-10T12:00:00Z') } },
+      ];
+      const currentHistory = [
+        ...currentRows,
+        { businessClientId: 'retained-client', _count: { _all: 4 }, _min: { date: new Date('2024-11-10T12:00:00Z') }, _max: { date: new Date('2025-01-10T12:00:00Z') } },
+        { businessClientId: 'returning-client', _count: { _all: 3 }, _min: { date: new Date('2024-10-10T12:00:00Z') }, _max: { date: new Date('2025-01-12T12:00:00Z') } },
+        { businessClientId: 'inactive-client', _count: { _all: 8 }, _min: { date: new Date('2024-02-01T12:00:00Z') }, _max: { date: new Date('2024-08-01T12:00:00Z') } },
+      ];
+      const previousHistory = [
+        ...previousRows,
+        { businessClientId: 'inactive-client', _count: { _all: 8 }, _min: { date: new Date('2024-02-01T12:00:00Z') }, _max: { date: new Date('2024-08-01T12:00:00Z') } },
+      ];
+      const mockPrisma = {
+        appointment: {
+          groupBy: async ({ where }) => {
+            if (where.date.gte && where.date.gte.toISOString().startsWith('2025-01-01')) return currentRows;
+            if (where.date.gte && where.date.gte.toISOString().startsWith('2024-12')) return previousRows;
+            if (where.date.gte) return beforePreviousRows;
+            if (where.date.lte.toISOString().startsWith('2025-01')) return currentHistory;
+            return previousHistory;
+          },
+        },
+        businessClient: {
+          findMany: async ({ where }) => where.id.in.map((id) => ({
+            id,
+            client: { name: `Name ${id}` },
+          })),
+        },
+      };
+      setPrismaClientForTesting(mockPrisma);
+
+      const result = await getClientsAnalyticsData('biz-123', {
+        startDate: '2025-01-01',
+        endDate: '2025-01-31',
+        timezone: 'UTC',
+      });
+
+      assert.equal(result.totalUniqueClients.current, 3);
+      assert.equal(result.newClients.current, 1);
+      assert.equal(result.returningClients.current, 2);
+      assert.equal(result.retentionRate.current, 50);
+      assert.equal(result.inactiveClients.current, 1);
+      assert.equal(result.inactiveThresholdCounts[30], 1);
+      assert.equal(result.inactiveThresholdCounts[45], 1);
+      assert.equal(result.inactiveThresholdCounts[60], 1);
+      assert.equal(result.inactiveClientsList[0].businessClientId, 'inactive-client');
+      assert.equal(result.inactiveClientsList[0].totalHistoricalAppointments, 8);
+    });
+
+    test('rejects invalid client segments and inactivity thresholds', async () => {
+      await assert.rejects(
+        () => getClientsAnalyticsData('biz-123', { segment: 'lost' }),
+        (error) => error.code === 'INVALID_SEGMENT'
+      );
+      await assert.rejects(
+        () => getClientsAnalyticsData('biz-123', { inactiveDays: 90 }),
+        (error) => error.code === 'INVALID_INACTIVE_DAYS'
+      );
+    });
+  });
+
+  describe('Demand Analytics (getDemandAnalyticsData)', () => {
+    test('calculates schedule capacity and occupied minutes with overlapping blocks merged', async () => {
+      const mockPrisma = {
+        business: {
+          findFirst: async () => ({
+            businessHours: {
+              monday: { open: '09:00', close: '11:00', closed: false },
+            },
+            specialDays: { configured: true },
+          }),
+        },
+        user: {
+          findMany: async () => [{
+            id: 'employee-1',
+            schedules: [{ dayOfWeek: 'monday', startTime: '09:00', endTime: '11:00' }],
+          }],
+        },
+        blockedTime: {
+          findMany: async () => [
+            { date: new Date('2025-01-06T00:00:00Z'), start: '09:30', end: '10:00', userId: null },
+            { date: new Date('2025-01-06T00:00:00Z'), start: '09:45', end: '10:30', userId: 'employee-1' },
+          ],
+        },
+        appointment: {
+          findMany: async () => [{
+            date: new Date('2025-01-06T09:30:00Z'),
+            status: 'COMPLETED',
+            startTimeMinutes: 570,
+            endTimeMinutes: 630,
+            userId: null,
+            services: [{
+              userId: 'employee-1',
+              startTimeMinutes: 570,
+              endTimeMinutes: 630,
+              service: { durationMin: 60, cleaningTimeMin: 0 },
+            }],
+          }],
+        },
+      };
+      setPrismaClientForTesting(mockPrisma);
+
+      const result = await getDemandAnalyticsData('biz-123', {
+        startDate: '2025-01-06',
+        endDate: '2025-01-06',
+        timezone: 'UTC',
+      });
+      const mondayNine = result.slots.find((slot) => slot.dayOfWeek === 'monday' && slot.timeSlot === '09:00');
+      const mondayTen = result.slots.find((slot) => slot.dayOfWeek === 'monday' && slot.timeSlot === '10:00');
+
+      assert.equal(mondayNine.appointments, 1);
+      assert.equal(mondayNine.completedAppointments, 1);
+      assert.equal(mondayNine.availableMinutes, 30);
+      assert.equal(mondayNine.occupiedMinutes, 30);
+      assert.equal(mondayNine.occupancyRate, 100);
+      assert.equal(mondayTen.availableMinutes, 30);
+      assert.equal(mondayTen.occupiedMinutes, 30);
+      assert.equal(result.occupiedBeyondAvailabilityMinutes, 0);
+      assert.match(result.dataCoverage.message, /días especiales configurados/);
+    });
+
+    test('rejects invalid dates before reading demand data', async () => {
+      await assert.rejects(
+        () => getDemandAnalyticsData('biz-123', { timezone: 'Invalid/Zone' }),
+        (error) => error.code === 'INVALID_TIMEZONE'
+      );
+    });
+  });
+
   describe('Controllers Validation & Error Handling', () => {
     test('getOverview returns 400 on INVALID_DATES error', async () => {
       const req = { user: { businessId: 'biz-1' }, query: { startDate: '2025-02-01', endDate: '2025-01-01' } };
@@ -508,6 +709,38 @@ describe('Analytics Unit & Integration Tests', () => {
       await analyticsController.getEmployeeAnalytics(req, res);
       assert.equal(statusResult, 400);
       assert.equal(jsonResult.error, 'Employee not found or unauthorized');
+    });
+
+    test('getClientAnalytics rejects an unsupported segment', async () => {
+      const req = { user: { businessId: 'biz-1' }, query: { segment: 'lost' } };
+      let statusResult = null;
+      let jsonResult = null;
+      const res = {
+        status: (code) => {
+          statusResult = code;
+          return { json: (data) => { jsonResult = data; } };
+        },
+      };
+
+      await analyticsController.getClientAnalytics(req, res);
+      assert.equal(statusResult, 400);
+      assert.equal(jsonResult.error, 'Segment must be all, new, returning, or inactive');
+    });
+
+    test('getDemandAnalytics rejects an invalid timezone', async () => {
+      const req = { user: { businessId: 'biz-1' }, query: { timezone: 'Invalid/Zone' } };
+      let statusResult = null;
+      let jsonResult = null;
+      const res = {
+        status: (code) => {
+          statusResult = code;
+          return { json: (data) => { jsonResult = data; } };
+        },
+      };
+
+      await analyticsController.getDemandAnalytics(req, res);
+      assert.equal(statusResult, 400);
+      assert.equal(jsonResult.error, 'Invalid timezone parameter');
     });
   });
 
