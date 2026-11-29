@@ -187,7 +187,11 @@ describe('Analytics Unit & Integration Tests', () => {
       assert.equal(res.cancellationRate.previous, 25);
       assert.equal(res.completedAppointmentValue.current, 1000);
       assert.equal(res.averageCompletedAppointmentValue.current, 50);
-      assert.equal(res.revenueAvailable, false);
+      assert.equal(res.revenueAvailable, true);
+      assert.equal(res.revenueSource, 'completed_appointments');
+      assert.equal(res.totalRevenue.current, 1000);
+      assert.equal(res.averageTicket.current, 50);
+      assert.match(res.revenueDisclaimer, /No representa ingresos cobrados/);
       assert.equal(res.noShowAvailable, false);
     });
 
@@ -630,6 +634,7 @@ describe('Analytics Unit & Integration Tests', () => {
       assert.equal(mondayTen.availableMinutes, 30);
       assert.equal(mondayTen.occupiedMinutes, 30);
       assert.equal(result.occupiedBeyondAvailabilityMinutes, 0);
+      assert.deepEqual(result.openHours, [9, 10]);
       assert.match(result.dataCoverage.message, /días especiales configurados/);
     });
 

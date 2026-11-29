@@ -331,8 +331,16 @@ export async function getOverviewData(businessId, { startDate: sStr, endDate: eS
     cancellationRate: calculateMetricComparison(currCancellationRate, prevCancellationRate),
     completedAppointmentValue: calculateMetricComparison(currCompletedValue, prevCompletedValue),
     averageCompletedAppointmentValue: calculateMetricComparison(currAverageCompletedValue, prevAverageCompletedValue),
-    revenueAvailable: false,
-    revenueUnavailableReason: 'El sistema no registra pagos ni cobros confirmados; el valor de una cita no representa dinero recibido.',
+    totalRevenue: calculateMetricComparison(currCompletedValue, prevCompletedValue),
+    previousRevenue: prevCompletedValue,
+    revenueComparison: calculateMetricComparison(currCompletedValue, prevCompletedValue),
+    averageTicket: calculateMetricComparison(currAverageCompletedValue, prevAverageCompletedValue),
+    revenuePerAppointment: calculateMetricComparison(currAverageCompletedValue, prevAverageCompletedValue),
+    totalPayments: 0,
+    revenueAvailable: true,
+    revenueSource: 'completed_appointments',
+    revenueUnavailableReason: null,
+    revenueDisclaimer: 'Estimación temporal basada en el importe registrado de citas completadas. No representa ingresos cobrados ni pagos confirmados en Aera.',
     noShowAvailable: false,
     period: {
       startDate: startDate.toISOString(),
@@ -1200,6 +1208,17 @@ export async function getDemandAnalyticsData(businessId, {
       ? Number(((slot.occupiedMinutes / slot.availableMinutes) * 100).toFixed(2))
       : null,
   }));
+  const openHoursSet = new Set();
+  for (const schedule of Object.values(business.businessHours || {})) {
+    if (!schedule?.open || !schedule?.close || schedule.closed) continue;
+    const openMinutes = parseHourToMinutes(schedule.open);
+    const closeMinutes = parseHourToMinutes(schedule.close);
+    if (!Number.isFinite(openMinutes) || !Number.isFinite(closeMinutes) || closeMinutes <= openMinutes) continue;
+    for (let hour = Math.floor(openMinutes / 60); hour < Math.ceil(closeMinutes / 60) && hour < 24; hour++) {
+      if (hour * 60 < closeMinutes && (hour + 1) * 60 > openMinutes) openHoursSet.add(hour);
+    }
+  }
+  const openHours = [...openHoursSet].sort((a, b) => a - b);
   const coverageMessages = [];
   if (appointmentsWithLegacyServiceTiming > 0) {
     coverageMessages.push('Algunas citas históricas no guardan el horario exacto por servicio; se usan intervalos de cita cuando hay un solo profesional asignado y se excluyen asignaciones ambiguas.');
@@ -1214,6 +1233,7 @@ export async function getDemandAnalyticsData(businessId, {
 
   return {
     slots: result,
+    openHours,
     overlappingAssignedMinutes,
     occupiedBeyondAvailabilityMinutes,
     dataCoverage: {
