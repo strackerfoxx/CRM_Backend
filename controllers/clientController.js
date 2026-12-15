@@ -374,6 +374,42 @@ export async function createClientActivation(req, res) {
 }
 
 
+
+export async function getClientActivationStatus(req, res) {
+    const { activationToken } = req.params;
+    if (!activationToken) return res.status(400).json({ status: "INVALID" });
+
+    try {
+        const tokenHash = crypto.createHash("sha256").update(activationToken).digest("hex");
+        const activation = await prisma.clientActivationToken.findUnique({
+            where: { tokenHash },
+            select: {
+                usedAt: true,
+                expiresAt: true,
+                clientId: true,
+                client: { select: { isConfirmed: true, firebaseUid: true } },
+                businessClient: { select: { deletedAt: true, clientId: true } }
+            }
+        });
+
+        if (!activation) return res.status(200).json({ status: "INVALID" });
+        if (!activation.businessClient ||
+            activation.businessClient.clientId !== activation.clientId ||
+            activation.businessClient.deletedAt) {
+            return res.status(200).json({ status: "UNAVAILABLE" });
+        }
+        if (activation.client.isConfirmed !== false || activation.client.firebaseUid !== null) {
+            return res.status(200).json({ status: "ALREADY_ACTIVATED" });
+        }
+        if (activation.usedAt) return res.status(200).json({ status: "USED" });
+        if (activation.expiresAt <= new Date()) return res.status(200).json({ status: "EXPIRED" });
+        return res.status(200).json({ status: "ACTIVE" });
+    } catch (error) {
+        console.error("Error checking client activation status:", error);
+        return res.status(500).json({ msg: "Failed to check activation link status" });
+    }
+}
+
 export async function activateClient(req, res) {
     const { activationToken, idToken } = req.body;
 
@@ -406,7 +442,9 @@ export async function activateClient(req, res) {
 
         if (activation.usedAt) {
             return res.status(409).json({
-                msg: "Activation link has already been used"
+                code: "ACTIVATION_LINK_ALREADY_USED",
+                nextAction: "LOGIN",
+                msg: "Activation link has already been used. Sign in with Google to continue."
             });
         }
 
@@ -432,7 +470,9 @@ export async function activateClient(req, res) {
 
         if (client.isConfirmed !== false || client.firebaseUid !== null) {
             return res.status(409).json({
-                msg: "Client account is already activated"
+                code: "CLIENT_ALREADY_ACTIVATED",
+                nextAction: "LOGIN",
+                msg: "Client account is already activated. Sign in with Google to continue."
             });
         }
 
@@ -559,13 +599,16 @@ export async function activateClient(req, res) {
     } catch (error) {
         if (error.message === "ACTIVATION_TOKEN_UNAVAILABLE") {
             return res.status(409).json({
-                msg: "Activation link has expired or has already been used"
+                code: "ACTIVATION_LINK_UNAVAILABLE",
+                msg: "Activation link has expired or is no longer available. Request a new invitation if your account has not been activated."
             });
         }
 
         if (error.message === "CLIENT_ALREADY_ACTIVATED") {
             return res.status(409).json({
-                msg: "Client account has already been activated"
+                code: "CLIENT_ALREADY_ACTIVATED",
+                nextAction: "LOGIN",
+                msg: "Client account has already been activated. Sign in with Google to continue."
             });
         }
 
@@ -803,6 +846,7 @@ export async function loginClient(req, res) {
 
         if (!client) {
             return res.status(404).json({
+                code: "GOOGLE_ACCOUNT_NOT_LINKED",
                 msg: "Google account is not linked to a client"
             });
         }
