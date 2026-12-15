@@ -13,7 +13,7 @@ import {
     clearRefreshTokenCookie
 } from "../helpers/tokenService.js";
 
-import { generateActivationToken } from "../helpers/activationToken.js";
+import { createOrFindClientActivationInvitation } from "../helpers/clientActivationInvitation.js";
 
 export async function createClient(req, res) {
     const { name, email, phone, businessId } = req.body
@@ -323,43 +323,45 @@ export async function createClientActivation(req, res) {
             });
         }
 
-        const client = businessClient.client;
+        const activationResult = await createOrFindClientActivationInvitation(
+            prisma,
+            businessClient
+        );
 
-        if (client.isConfirmed !== false || client.firebaseUid !== null) {
+        if (activationResult.kind === "unavailable") {
+            return res.status(403).json({ msg: "Client is deactivated" });
+        }
+
+        if (activationResult.kind === "activated") {
             return res.status(409).json({
                 msg: "Client account is already activated"
             });
         }
-        
-        // Invalidar invitaciones anteriores
-        await prisma.clientActivationToken.updateMany({
-            where: {
-                clientId: client.id,
-                usedAt: null
-            },
-            data: {
-                usedAt: new Date()
-            }
-        });
 
-        const { token, tokenHash } = generateActivationToken();
+        if (activationResult.kind === "unrecoverable") {
+            return res.status(200).json({
+                msg: "This legacy activation invitation cannot be recovered",
+                pending: true,
+                recoverable: false,
+                expiresAt: activationResult.expiresAt
+            });
+        }
 
-        const activationToken = await prisma.clientActivationToken.create({
-            data: {
-                clientId: client.id,
-                businessClientId: businessClient.id,
-                tokenHash,
-                expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
-            }
-        });
-        // console.log("Activation token created: ", activationToken);
+        const activationUrl = `${business.domain || process.env.FRONTEND_ORIGIN}/activar-cuenta/${activationResult.token}`;
 
-        const activationUrl = `${business.domain || process.env.FRONTEND_ORIGIN}/activar-cuenta/${token}`;
+        if (activationResult.kind === "pending") {
+            return res.status(200).json({
+                msg: "An activation invitation is already pending",
+                pending: true,
+                activationUrl,
+                expiresAt: activationResult.expiresAt
+            });
+        }
 
         return res.status(201).json({
             msg: "Activation link created successfully",
             activationUrl,
-            expiresAt: activationToken.expiresAt
+            expiresAt: activationResult.expiresAt
         });
 
     } catch (error) {
@@ -493,7 +495,8 @@ export async function activateClient(req, res) {
                     }
                 },
                 data: {
-                    usedAt: new Date()
+                    usedAt: new Date(),
+                    encryptedToken: null
                 }
             });
 
