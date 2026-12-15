@@ -374,6 +374,42 @@ export async function createClientActivation(req, res) {
 }
 
 
+
+export async function getClientActivationStatus(req, res) {
+    const { activationToken } = req.params;
+    if (!activationToken) return res.status(400).json({ status: "INVALID" });
+
+    try {
+        const tokenHash = crypto.createHash("sha256").update(activationToken).digest("hex");
+        const activation = await prisma.clientActivationToken.findUnique({
+            where: { tokenHash },
+            select: {
+                usedAt: true,
+                expiresAt: true,
+                clientId: true,
+                client: { select: { isConfirmed: true, firebaseUid: true } },
+                businessClient: { select: { deletedAt: true, clientId: true } }
+            }
+        });
+
+        if (!activation) return res.status(200).json({ status: "INVALID" });
+        if (!activation.businessClient ||
+            activation.businessClient.clientId !== activation.clientId ||
+            activation.businessClient.deletedAt) {
+            return res.status(200).json({ status: "UNAVAILABLE" });
+        }
+        if (activation.client.isConfirmed !== false || activation.client.firebaseUid !== null) {
+            return res.status(200).json({ status: "ALREADY_ACTIVATED" });
+        }
+        if (activation.usedAt) return res.status(200).json({ status: "USED" });
+        if (activation.expiresAt <= new Date()) return res.status(200).json({ status: "EXPIRED" });
+        return res.status(200).json({ status: "ACTIVE" });
+    } catch (error) {
+        console.error("Error checking client activation status:", error);
+        return res.status(500).json({ msg: "Failed to check activation link status" });
+    }
+}
+
 export async function activateClient(req, res) {
     const { activationToken, idToken } = req.body;
 
