@@ -406,7 +406,9 @@ export async function activateClient(req, res) {
 
         if (activation.usedAt) {
             return res.status(409).json({
-                msg: "Activation link has already been used"
+                code: "ACTIVATION_LINK_ALREADY_USED",
+                nextAction: "LOGIN",
+                msg: "Activation link has already been used. Sign in with Google to continue."
             });
         }
 
@@ -432,7 +434,9 @@ export async function activateClient(req, res) {
 
         if (client.isConfirmed !== false || client.firebaseUid !== null) {
             return res.status(409).json({
-                msg: "Client account is already activated"
+                code: "CLIENT_ALREADY_ACTIVATED",
+                nextAction: "LOGIN",
+                msg: "Client account is already activated. Sign in with Google to continue."
             });
         }
 
@@ -559,13 +563,16 @@ export async function activateClient(req, res) {
     } catch (error) {
         if (error.message === "ACTIVATION_TOKEN_UNAVAILABLE") {
             return res.status(409).json({
-                msg: "Activation link has expired or has already been used"
+                code: "ACTIVATION_LINK_UNAVAILABLE",
+                msg: "Activation link has expired or is no longer available. Request a new invitation if your account has not been activated."
             });
         }
 
         if (error.message === "CLIENT_ALREADY_ACTIVATED") {
             return res.status(409).json({
-                msg: "Client account has already been activated"
+                code: "CLIENT_ALREADY_ACTIVATED",
+                nextAction: "LOGIN",
+                msg: "Client account has already been activated. Sign in with Google to continue."
             });
         }
 
@@ -803,6 +810,7 @@ export async function loginClient(req, res) {
 
         if (!client) {
             return res.status(404).json({
+                code: "GOOGLE_ACCOUNT_NOT_LINKED",
                 msg: "Google account is not linked to a client"
             });
         }
