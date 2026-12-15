@@ -126,6 +126,7 @@ model ClientActivationToken {
   clientId  String
   expiresAt DateTime
   usedAt    DateTime?
+  encryptedToken String?
   createdAt DateTime @default(now())
   businessClientId String
 
