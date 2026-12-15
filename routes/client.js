@@ -14,7 +14,8 @@ import {
     updateClient,
     getClientParams,
     createClientActivation,
-    activateClient
+    activateClient,
+    getClientActivationStatus
 } from "../controllers/clientController.js"
 
 import { deepClean } from "../middlewares/deepClean.js";
@@ -35,6 +36,7 @@ router.post(
     auth,
     createClientActivation
 );
+router.get('/activation/:activationToken/status', getClientActivationStatus)
 router.post('/activation', activateClient)
 
 router.post('/login',loginClient)
